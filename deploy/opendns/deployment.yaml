@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opendns
+  labels:
+    app: opendns
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: opendns
+  template:
+    metadata:
+      labels:
+        app: opendns
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: opendns
+          # Built from ../../opendns (see deploy/README.md); kustomization.yaml sets the real name.
+          image: opendns
+          ports:
+            - name: dns-udp
+              containerPort: 53
+              protocol: UDP
+            - name: dns-tcp
+              containerPort: 53
+              protocol: TCP
+            - name: admin-api
+              containerPort: 8080
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: opendns-config
+            - secretRef:
+                name: opendns-secret
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_BIND_SERVICE"]
+          readinessProbe:
+            httpGet: { path: /healthz, port: admin-api }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: admin-api }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+      volumes:
+        - name: tmp
+          emptyDir: {}

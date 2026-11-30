@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: curify-production
+resources:
+  - deployment.yaml
+  - service.yaml
+  - ingressroute.yaml
+# api-secrets comes from secret.example.yaml; migrate-job.yaml is applied
+# on its own before each rollout (see deploy/README.md).
+images:
+  - name: curify-api
+    newName: registry.example.com/curify/api
+    newTag: "1.0.0"

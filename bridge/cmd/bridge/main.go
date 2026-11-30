@@ -1,0 +1,215 @@
+// Command bridge keeps folders in sync with Curify Files and serves their files on the LAN.
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/kardianos/service"
+	"github.com/spf13/cobra"
+
+	"bridge/internal/config"
+	"bridge/internal/logx"
+	"bridge/internal/platform"
+)
+
+func main() {
+	root := &cobra.Command{Use: "bridge"}
+	root.SilenceErrors = true
+	root.SilenceUsage = true
+
+	// Global --config overrides the config path for this invocation. Resolved
+	// to absolute so a relative value is taken from the CWD, not the state dir.
+	root.PersistentFlags().String("config", "", "path to config.json (default: <exe-dir>/config.json)")
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		v, _ := cmd.Flags().GetString("config")
+		if v = strings.TrimSpace(v); v != "" {
+			abs, err := filepath.Abs(v)
+			if err != nil {
+				return fmt.Errorf("resolve --config %q: %w", v, err)
+			}
+			config.SetPath(abs)
+		}
+		return nil
+	}
+
+	installCmd := &cobra.Command{
+		Use:   "install",
+		Short: "Install the bridge in " + config.InstallDir() + " and run it as a system service",
+		RunE:  runInstall,
+	}
+	installCmd.Flags().Bool("force", false, "replace an installed bridge even when it is newer")
+	root.AddCommand(installCmd)
+
+	root.AddCommand(&cobra.Command{
+		Use:   "restart",
+		Short: "Stop the bridge service and start it again",
+		RunE:  runRestart,
+	})
+
+	root.AddCommand(&cobra.Command{
+		Use:   "version",
+		Short: "Print this program's version",
+		Run:   func(*cobra.Command, []string) { fmt.Println(config.DefaultVersion) },
+	})
+
+	configureCmd := &cobra.Command{
+		Use:   "configure",
+		Short: "Set the bridge's port, scan interval, hidden files and log folder",
+		RunE:  runConfigure,
+	}
+	configureCmd.Flags().Int("bridge-port", 0, "port the bridge HTTP API binds (random free 6500-7500 if unset)")
+	configureCmd.Flags().Int("scan-interval", 0, "file-watch stat-scan interval in seconds (default 15; kept if omitted)")
+	configureCmd.Flags().Bool("include-hidden", false, "include dotfiles/hidden dirs in file-watch (default false)")
+	configureCmd.Flags().String("log-dir", "", "directory for service log files (empty resets to <exe-dir>/logs)")
+	root.AddCommand(configureCmd)
+
+	folderCmd := &cobra.Command{
+		Use:   "folder",
+		Short: "List, add, rename or remove the folders it syncs",
+	}
+	folderCmd.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List the folders it syncs",
+		Args:  cobra.NoArgs,
+		RunE:  runFolderList,
+	})
+	folderAdd := &cobra.Command{
+		Use:   "add <path>",
+		Short: "Sync one more folder, apart from those synced already",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runFolderAdd,
+	}
+	folderAdd.Flags().String("name", "", "its name in Files (default: the folder's own)")
+	folderCmd.AddCommand(folderAdd)
+	folderCmd.AddCommand(&cobra.Command{
+		Use:   "rename <name|path> <new name>",
+		Short: "Change a folder's name in Files (its files move there, nothing on disk changes)",
+		Args:  cobra.ExactArgs(2),
+		RunE:  runFolderRename,
+	})
+	folderCmd.AddCommand(&cobra.Command{
+		Use:   "remove <name|path>",
+		Short: "Stop syncing a folder (its files leave Files, nothing on disk changes)",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runFolderRemove,
+	})
+	root.AddCommand(folderCmd)
+
+	root.AddCommand(&cobra.Command{
+		Use:   "uninstall",
+		Short: "Stop and remove the system service",
+		RunE:  runUninstall,
+	})
+
+	pairCmd := &cobra.Command{
+		Use:   "pair <code>",
+		Short: "Claim a pairing code and persist config",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runPair,
+	}
+	pairCmd.Flags().String("api-url", "", "API base URL (default "+config.Defaults().APIBaseURL+")")
+	root.AddCommand(pairCmd)
+
+	root.AddCommand(&cobra.Command{
+		Use:   "setup",
+		Short: "Open a guided web wizard for non-technical operators (configure → install → pair)",
+		RunE:  runSetup,
+	})
+
+	// Internal entrypoint the OS service manager invokes (see
+	// svcConfig.Arguments). Hidden: operators never type this.
+	root.AddCommand(&cobra.Command{
+		Use:    "service",
+		Short:  "Run the bridge as the system service (internal; used by the service manager)",
+		Hidden: true,
+		RunE:   func(_ *cobra.Command, _ []string) error { return runServiceProcess() },
+	})
+
+	root.AddCommand(&cobra.Command{
+		Use:   "status",
+		Short: "Print current config and connectivity",
+		RunE:  runStatus,
+	})
+
+	root.AddCommand(&cobra.Command{
+		Use:   "preview",
+		Short: "Show what the next sync would upload (no changes made)",
+		RunE:  runPreview,
+	})
+
+	root.AddCommand(&cobra.Command{
+		Use:   "resync",
+		Short: "Clear the sync index so every file is re-sent on the next scan",
+		RunE:  runResync,
+	})
+
+	logsCmd := &cobra.Command{
+		Use:   "logs",
+		Short: "Stream the service log in real time (Ctrl+C to stop)",
+		RunE:  runLogs,
+	}
+	logsCmd.Flags().IntP("lines", "n", 50, "lines of existing log to show before following")
+	logsCmd.Flags().Bool("follow", true, "keep streaming new log lines (Ctrl+C to stop)")
+	root.AddCommand(logsCmd)
+
+	// No subcommand. New installs invoke `service` explicitly, so this path
+	// means either (a) a human ran the bare binary → open the setup wizard, or
+	// (b) an OLD install whose unit predates the explicit arg → run the service.
+	// service.Interactive() reports false only under a service manager
+	// (independent of argv), so it distinguishes the two and keeps old
+	// deployments working after an in-place binary upgrade.
+	if len(os.Args) < 2 {
+		if _, err := service.New(&program{}, svcConfig); err == nil && !service.Interactive() {
+			if rerr := runServiceProcess(); rerr != nil {
+				fmt.Fprintln(os.Stderr, rerr)
+				os.Exit(1)
+			}
+			return
+		}
+		os.Exit(runBare())
+	}
+
+	if err := root.Execute(); err != nil {
+		if !errors.Is(err, platform.ErrNotElevated) {
+			logx.Error("bridge", "%v", err)
+		}
+		os.Exit(1)
+	}
+}
+
+// runBare is a person running the program with no arguments: a double-click
+// in Finder, Explorer or a file manager, or `bridge` typed in a terminal. It
+// runs the setup wizard as root/Administrator in a terminal window, asking for
+// the password there first when it needs it (see platform.StartSetup), and
+// returns the exit code.
+func runBare() int {
+	if done, code := platform.StartSetup(); done {
+		if code != 0 && code != 130 {
+			waitForEnter()
+		}
+		return code
+	}
+	if err := launchSetupUI(); err != nil {
+		if !errors.Is(err, platform.ErrNotElevated) {
+			logx.Error("bridge", "%v", err)
+		}
+		waitForEnter()
+		return 1
+	}
+	return 0
+}
+
+// waitForEnter keeps a terminal window a double-click opened from closing on
+// an error before it can be read.
+func waitForEnter() {
+	if !platform.IsTerminal(os.Stdin) {
+		return
+	}
+	fmt.Fprint(os.Stderr, "\n  Press Enter to exit.")
+	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+}

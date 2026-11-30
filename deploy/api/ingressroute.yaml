@@ -1,0 +1,18 @@
+# HTTPS for the REST API and both Socket.IO namespaces (/bridges for the agents,
+# /users for the portal). Traefik's "letsencrypt" resolver issues this certificate;
+# the bridges' own certificates are issued by the API itself (DNS-01 via opendns).
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: api
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`api.curifyapp.com`)
+      kind: Rule
+      services:
+        - name: api
+          port: 8080
+  tls:
+    certResolver: letsencrypt

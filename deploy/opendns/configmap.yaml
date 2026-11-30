@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opendns-config
+  labels:
+    app: opendns
+data:
+  # Listeners
+  OPENDNS_DNS_BIND: ":53"
+  OPENDNS_ADMIN_BIND: "0.0.0.0:8080"
+
+  # Zone. The parent zone (curifyapp.com) delegates lan.curifyapp.com to
+  # ns.opendns.curifyapp.com, whose A record is the cluster's public IP.
+  OPENDNS_ZONE: "lan.curifyapp.com."
+  OPENDNS_NS: "ns.opendns.curifyapp.com."
+  OPENDNS_SOA_MBOX: "hostmaster.curifyapp.com."
+  # Glue: the nameserver's own public address (203.0.113.10 is a placeholder).
+  OPENDNS_GLUE: "ns.opendns.curifyapp.com.=203.0.113.10"
+
+  # TXT records (ACME DNS-01 challenges) are kept in Redis, so every replica
+  # serves the challenge the API wrote through any one of them.
+  OPENDNS_REDIS_ADDR: "opendns-redis:6379"

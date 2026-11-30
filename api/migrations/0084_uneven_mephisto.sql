@@ -1,0 +1,1 @@
+ALTER TABLE "bridge"."bridge" ADD COLUMN "version" varchar(255);

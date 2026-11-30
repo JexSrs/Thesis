@@ -1,0 +1,7 @@
+.DS_Store
+bridge/bridge
+bridge/bridge.exe
+bridge/dist/
+opendns/bin/
+deploy/**/secret.yaml
+*-secret.yaml

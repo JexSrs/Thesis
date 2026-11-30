@@ -1,0 +1,42 @@
+# A cache only: no snapshots, no AOF. It holds the short-lived TXT records of
+# DNS-01 challenges; A/AAAA answers are computed from the name and need no state.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opendns-redis
+  labels:
+    app: opendns-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: opendns-redis
+  template:
+    metadata:
+      labels:
+        app: opendns-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4.12-alpine
+          command: ["redis-server", "--save", "", "--appendonly", "no"]
+          ports:
+            - name: redis
+              containerPort: 6379
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { cpu: 100m, memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opendns-redis
+  labels:
+    app: opendns-redis
+spec:
+  selector:
+    app: opendns-redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379

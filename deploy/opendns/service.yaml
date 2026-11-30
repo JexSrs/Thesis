@@ -1,0 +1,25 @@
+# Inside the cluster only. Port 8080 (admin API) can write ACME challenges and so
+# obtain certificates for the zone: it must never be exposed outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: opendns
+  labels:
+    app: opendns
+spec:
+  type: ClusterIP
+  selector:
+    app: opendns
+  ports:
+    - name: dns-udp
+      port: 53
+      targetPort: 53
+      protocol: UDP
+    - name: dns-tcp
+      port: 53
+      targetPort: 53
+      protocol: TCP
+    - name: admin-api
+      port: 8080
+      targetPort: 8080
+      protocol: TCP

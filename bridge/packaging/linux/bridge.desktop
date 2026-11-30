@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Bridge Setup
+Comment=Configure and pair the Bridge
+Exec=/opt/curify/bridge/bridge
+Terminal=true
+Categories=Utility;
