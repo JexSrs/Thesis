@@ -1,15 +1,11 @@
-import {createZodDto} from "nestjs-zod";
-import {z} from "zod";
-import {ZUpdate} from "../../../shared/dto/update.dto.js";
-import {ZAddResourceLink, ZRemoveResourceLink} from "../../../shared/dto/resource-link.dto.js";
-import {TransformPath} from "../../../shared/transformers/TransformPath.js";
+import {createZodDto} from 'nestjs-zod';
+import {z} from 'zod';
 
-export const ZUpdateFile = ZUpdate.extend({
-    name: z.string().min(1).max(255).regex(/^[^/\\\u0000-\u001f]+$/).refine(it => it !== '.' && it !== '..').optional().describe('The file\'s name, with its extension.'),
-    description: z.string().min(1).max(1020).optional().describe('What the file is.'),
-    path: z.preprocess(TransformPath, z.string().max(1020)).optional().describe('Move it to this folder (/contracts/2026).'),
-    add_resources: z.array(ZAddResourceLink).optional().describe('Records to attach it to.'),
-    remove_resources: z.array(ZRemoveResourceLink).optional().describe('Records to take it off.'),
-});
+export const ZFileName = z.string().min(1).max(255).regex(/^[^/\\\u0000-\u001f]+$/).refine(it => it !== '.' && it !== '..', 'not a file name');
+
+export const ZUpdateFile = z.object({
+    name: ZFileName.optional().describe('The file\'s new name, with its extension.'),
+    path: z.string().min(1).max(1020).optional().describe('Move it to this folder (/Reception PC/Scans/2026/), in the same synced folder.'),
+}).refine(it => it.name != null || it.path != null, {message: 'name or path is required', path: ['name']});
 
 export class UpdateFileDto extends createZodDto(ZUpdateFile) {}

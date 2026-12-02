@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,10 +9,14 @@ import (
 
 // An upgrade replaces the binary and keeps config.json: the version is the build's.
 func TestLoadReportsTheRunningBuild(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
 	SetPath(path)
 	t.Cleanup(func() { SetPath("") })
-	if err := os.WriteFile(path, []byte(`{"version":"v0.0.1","data_root":"/srv/files"}`), 0o600); err != nil {
+	// An absolute path on every OS: "/srv/files" has no drive letter on Windows.
+	root := filepath.Join(dir, "srv", "files")
+	old, _ := json.Marshal(map[string]string{"version": "v0.0.1", "data_root": root})
+	if err := os.WriteFile(path, old, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -27,7 +32,7 @@ func TestLoadReportsTheRunningBuild(t *testing.T) {
 		t.Errorf("version %q, want the running build's v0.2.0", cfg.Version)
 	}
 	// A bridge from before folders: its one folder becomes the first.
-	if len(cfg.Folders) != 1 || cfg.Folders[0].Path != "/srv/files" || cfg.Folders[0].Name != "files" {
+	if len(cfg.Folders) != 1 || cfg.Folders[0].Path != root || cfg.Folders[0].Name != "files" {
 		t.Errorf("data root not carried into folders: %+v", cfg.Folders)
 	}
 }

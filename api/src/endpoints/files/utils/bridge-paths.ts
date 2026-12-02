@@ -1,12 +1,19 @@
+/**
+ * Paths in Files and on a bridge's computer. In Files each bridge has a folder of its own at the top
+ * (`/Reception PC/`), and each folder it syncs is a subfolder of it (`/Reception PC/Scans/`). The bridge knows its
+ * files by their path under its synced folders' names (`/Scans/2026/a.pdf`). Folders in Files have a slash at each end.
+ */
+
 /** A bridge's folder in Files, with a slash at each end (`/Reception PC/`). */
 export type TBridgeFolder = {id: string; name: string; folder: string};
 
 export const overlaps = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
 
-/** Folders files go into by themselves (the mailbox's attachments, quotes' documents, forms' files): no bridge takes one. */
-export const RESERVED_FOLDERS = ['/Mailbox/', '/Quotes/', '/Forms/'];
-
-export const reserved = (folder: string) => RESERVED_FOLDERS.some(it => overlaps(it, folder));
+/** A folder path as Files keeps it: one slash at each end, none doubled (`Scans//2026` → `/Scans/2026/`; `` → `/`). */
+export function normalizeFolder(path: string) {
+    const inner = path.replace(/\\/g, '/').split('/').filter(Boolean).join('/');
+    return inner ? `/${inner}/` : '/';
+}
 
 /** The bridge whose folder is `folder` or holds it. */
 export const bridgeHolding = <T extends TBridgeFolder>(folder: string, bridges: T[]) => bridges.find(it => folder.startsWith(it.folder));
@@ -42,7 +49,7 @@ export function filesPlace(path: string, bridgeFolder: string) {
     };
 }
 
-/** The folder a bridge takes at first, its name in Files' terms: `/Reception PC/`, then `/Reception PC 2/`… past the folders in use. */
+/** The folder a bridge takes, its name in Files' terms: `/Reception PC/`, then `/Reception PC 2/`… past the folders in use. */
 export function freeFolder(name: string, taken: (folder: string) => boolean) {
     const base = name.replace(/[/\\]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 240) || 'Bridge';
     for (let n = 1; ; n++) {

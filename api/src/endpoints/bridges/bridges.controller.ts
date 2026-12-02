@@ -1,172 +1,102 @@
-import {Body, Controller, Delete, Get, Param, Patch, Post, Query, Headers} from '@nestjs/common';
-import {AuthzService} from "../../services/authz/authz.service.js";
-import {NotifySocket} from "../../services/sockets/decorators/notify-socket.decorator.js";
-import {ActionRequest, CreateRequest, DeleteRequest, GetRequest, PaginationRequest, StatisticRequest, UpdateRequest} from "../../shared/decorators/method.decorator.js";
-import {Permissions} from "../../shared/enums/permissions.enum.js";
-import {ParseArrayPipe} from "../../shared/pipes/ParseArray.pipe.js";
-import {AuditLog} from '../audit-logs/decorators/audit.decorator.js';
-import {AuthenticatedUser} from "../auth/decorators/AuthenticatedUser.decorator.js";
-import {Perk} from "../auth/decorators/perk.decorator.js";
-import {ReqPerms} from "../auth/decorators/permissions.decorator.js";
-import {GlobalQuota} from "../auth/decorators/quota.decorator.js";
-import {TAuthenticatedUser} from "../auth/types/AuthenticatedUser.type.js";
-import {BridgesService} from './bridges.service.js';
-import {CreateBridgeDto} from "./dto/create-bridge.dto.js";
-import {SearchBridgesDto} from './dto/search-bridges.dto.js';
-import {StatisticsBridgesDto} from './dto/statistics-bridges.dto.js';
-import {UpdateBridgeDto} from "./dto/update-bridge.dto.js";
-import {Public} from '../auth/decorators/public.decorator.js';
-import {ClaimDto} from './dto/claim.dto.js';
-import {HeartbeatDto} from './dto/heartbeat.dto.js';
-import {SyncDto} from './dto/sync.dto.js';
-import {Throttle} from "../../services/throttler/decorator/throttle.decorator.js";
+import {applyDecorators, Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, UseGuards} from '@nestjs/common';
+import {ApiBearerAuth, ApiHeader, ApiOperation, ApiTags} from '@nestjs/swagger';
+import {Throttle, ThrottlerGuard} from '@nestjs/throttler';
+import {Public} from '../../shared/auth/public.decorator';
+import {BridgesService} from './bridges.service';
+import {ClaimDto} from './dto/claim.dto';
+import {HeartbeatDto} from './dto/heartbeat.dto';
+import {SyncDto} from './dto/sync.dto';
+import {UpdateBridgeDto} from './dto/update-bridge.dto';
 
+/** The bridge's own routes: it proves itself with the credentials its claim gave it. */
+const BridgeCredentials = () => applyDecorators(
+    ApiHeader({name: 'X-Client-Id', required: true, description: 'The bridge\'s client_id from its claim.'}),
+    ApiHeader({name: 'X-Client-Secret', required: true, description: 'The bridge\'s client_secret from its claim.'}),
+);
+
+@ApiTags('bridges')
 @Controller('bridges')
-@Perk('bridges')
-@AuditLog()
 export class BridgesController {
     constructor(
         private readonly bridgesService: BridgesService,
-        private readonly authzService: AuthzService,
     ) {
     }
 
     @Get()
-    @ReqPerms(Permissions.BRIDGE_GET)
-    @PaginationRequest('bridge.bridge')
-    async paginate(
-        @Query() params: SearchBridgesDto,
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        return this.bridgesService.paginate(params, user);
-    }
-
-    @Get('/statistics')
-    @ReqPerms(Permissions.BRIDGE_STATISTICS)
-    @StatisticRequest('bridge.bridge')
-    async statistics(
-        @Query() params: StatisticsBridgesDto,
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        const countFiles = await this.authzService.hasPermissions(user, Permissions.FILES_GET.id, false);
-        return this.bridgesService.statistics(params, user, countFiles);
-    }
-
-    @Get('/:id')
-    @ReqPerms(Permissions.BRIDGE_GET)
-    @GetRequest('bridge.bridge')
-    async get(
-        @Param("id", new ParseArrayPipe()) ids: string[],
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        return this.bridgesService.get(ids, user);
+    @ApiBearerAuth('admin')
+    @ApiOperation({summary: 'The bridges, each with its status from its last heartbeat.'})
+    async list() {
+        return this.bridgesService.list();
     }
 
     @Post()
-    @ReqPerms(Permissions.BRIDGE_CREATE)
-    @CreateRequest('bridge.bridge')
-    @GlobalQuota('bridges')
-    @NotifySocket({
-        table: 'bridge.bridge',
-        event: 'created',
-        target: 'organization',
-        ids: (request, response) => response.body.id
-    })
-    async create(
-        @Body() body: CreateBridgeDto,
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        return await this.bridgesService.create(body, user);
+    @ApiBearerAuth('admin')
+    @ApiOperation({summary: 'A pairing code for a new bridge: 8 characters, valid for 15 minutes, usable once.'})
+    async create() {
+        return this.bridgesService.create();
     }
 
     @Post('/claim')
-    @Public(true)
-    @Throttle({
-        window: 60_000,
-        requests: 10
-    })
-    async claim(
-        @Body() body: ClaimDto,
-    ) {
-        return await this.bridgesService.claim(body);
+    @Public()
+    @UseGuards(ThrottlerGuard)
+    @Throttle({default: {ttl: 60_000, limit: 10}})
+    @ApiOperation({summary: 'Called by the bridge: trades a pairing code for its credentials. 10 requests per minute.'})
+    async claim(@Body() body: ClaimDto) {
+        return this.bridgesService.claim(body);
     }
 
     @Post('/heartbeat')
-    @Public(true)
+    @Public()
+    @HttpCode(200)
+    @BridgeCredentials()
+    @ApiOperation({summary: 'Called by the bridge every 30 seconds: how it stands. Answers origins, signing key and certificate as needed.'})
     async heartbeat(
         @Body() body: HeartbeatDto,
         @Headers('x-client-id') clientId: string,
         @Headers('x-client-secret') clientSecret: string,
     ) {
-        return await this.bridgesService.heartbeat(body, clientId, clientSecret);
+        return this.bridgesService.heartbeat(body, clientId, clientSecret);
     }
 
     @Post('/sync')
-    @Public(true)
+    @Public()
+    @HttpCode(200)
+    @BridgeCredentials()
+    @ApiOperation({summary: 'Called by the bridge after a scan found changes: a full or incremental list of its files.'})
     async sync(
         @Body() body: SyncDto,
         @Headers('x-client-id') clientId: string,
         @Headers('x-client-secret') clientSecret: string,
     ) {
-        return await this.bridgesService.sync(body, clientId, clientSecret);
+        return this.bridgesService.sync(body, clientId, clientSecret);
+    }
+
+    @Get('/:id')
+    @ApiBearerAuth('admin')
+    @ApiOperation({summary: 'One bridge, with its status from its last heartbeat.'})
+    async get(@Param('id', ParseUUIDPipe) id: string) {
+        return this.bridgesService.get(id);
     }
 
     @Patch('/:id')
-    @ReqPerms(Permissions.BRIDGE_UPDATE)
-    @UpdateRequest('bridge.bridge')
-    @NotifySocket({
-        table: 'bridge.bridge',
-        event: 'updated',
-        target: 'organization',
-        ids: (request) => request.params.id,
-    }, {
-        table: 'file.file',
-        event: 'updated',
-        target: 'organization',
-        ids: (request, response) => response.body.moved?.length ? response.body.moved : null,
-    })
-    async update(
-        @Param("id") id: string,
-        @Body() body: UpdateBridgeDto,
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        return await this.bridgesService.update(id, body, user);
+    @ApiBearerAuth('admin')
+    @ApiOperation({summary: 'Renames a bridge; its folder in Files follows the name.'})
+    async update(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateBridgeDto) {
+        return this.bridgesService.update(id, body);
     }
 
     @Post('/:id/certificate')
-    @ReqPerms(Permissions.BRIDGE_UPDATE)
-    @ActionRequest('bridge.bridge', 'certificate.issue')
-    @Throttle({
-        window: 60_000,
-        requests: 5
-    })
-    @NotifySocket({
-        table: 'bridge.bridge',
-        event: 'updated',
-        target: 'organization',
-        ids: (request) => request.params.id,
-    })
-    async certificate(
-        @Param("id") id: string,
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        await this.authzService.hasAccess(user, 'bridge.bridge', [id], 'UPDATE');
-        return await this.bridgesService.certificate(id, user);
+    @ApiBearerAuth('admin')
+    @HttpCode(200)
+    @ApiOperation({summary: 'Starts issuing the bridge\'s TLS certificate again now (only with BRIDGE_TLS_ENABLED).'})
+    async certificate(@Param('id', ParseUUIDPipe) id: string) {
+        return this.bridgesService.certificate(id);
     }
 
     @Delete('/:id')
-    @ReqPerms(Permissions.BRIDGE_DELETE)
-    @DeleteRequest('bridge.bridge')
-    @NotifySocket({
-        table: 'bridge.bridge',
-        event: 'deleted',
-        target: 'organization',
-        ids: (request) => request.params.id,
-    })
-    async delete(
-        @Param('id', new ParseArrayPipe()) ids: string[],
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        return await this.bridgesService.delete(ids, user);
+    @ApiBearerAuth('admin')
+    @ApiOperation({summary: 'Deletes a bridge and its files\' rows. Nothing changes on its computer.'})
+    async delete(@Param('id', ParseUUIDPipe) id: string) {
+        return this.bridgesService.delete(id);
     }
 }

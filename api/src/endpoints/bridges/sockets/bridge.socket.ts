@@ -1,57 +1,41 @@
-import {HttpStatus, Logger, UseGuards} from "@nestjs/common";
-import {ConnectedSocket, OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit, SubscribeMessage, WebSocketGateway, WebSocketServer} from "@nestjs/websockets";
-import {DateTime} from "luxon";
-import {Namespace, Socket} from "socket.io";
-import {CacheManager} from "../../../services/cache/cache-manager.js";
-import {InjectCache} from "../../../services/cache/other/cache-inject.js";
-import {CacheDB} from "../../../services/cache/other/CacheDB.js";
-import {ErrorCodes} from "../../../shared/enums/ErrorCodes.enum.js";
-import {Exception} from "../../../shared/exceptions/exception.js";
-import {formatToIso} from "../../../shared/utils/time.js";
-import {Public} from "../../auth/decorators/public.decorator.js";
-import {SocketAuthenticatedDevice} from "../../auth/decorators/SocketAuthenticatedDevice.decorator.js";
-import {authenticateDevice} from "../../auth/device-auth.js";
-import {DeviceGuard} from "../../auth/guards/device.guard.js";
-import {TAuthenticatedDevice} from "../../auth/types/AuthenticatedDevice.type.js";
-import {UsersSocket} from "../../users/sockets/users.socket.js";
-import {BridgeCommands} from "./bridge-commands.service.js";
+import {Logger} from '@nestjs/common';
+import {ConnectedSocket, OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit, SubscribeMessage, WebSocketGateway, WebSocketServer} from '@nestjs/websockets';
+import {Namespace, Socket} from 'socket.io';
+import {environment} from '../../../environment';
+import {RedisService} from '../../../services/redis/redis.service';
+import {Exception} from '../../../shared/exceptions/exception';
+import {authenticateDevice, TAuthenticatedDevice} from '../../auth/device-auth';
+import {UsersSocket} from '../../users/sockets/users.socket';
+import {BridgeCommands} from './bridge-commands.service';
 
-/** Which socket a bridge holds and when it was last heard on it: what "connected" in the portal is read from. */
+/** Which socket a bridge holds and when it was last heard on it: what "connected" is read from. */
 export type TBridgeSocket = {
     id: string;
     socket: string | null;
-    organization_id: string;
     last_contact_time: string;
 };
 
 const SOCKET_TTL = 60 * 60 * 24 * 15; // 15 days: kept for as long as possible
 
 /**
- * The bridges' sockets. A bridge is checked once, as its socket connects (`authenticateDevice`, refused as
- * "unauthorized", which the bridge takes as a reason to wait before trying again), and joins its room then, dropping any
- * other socket it held: one socket per bridge, so a command never waits on a connection the bridge already left.
+ * The bridges' sockets (`/bridges`). A bridge is checked once, as its socket connects (`authenticateDevice`, refused
+ * as "unauthorized", which the bridge takes as a reason to wait before trying again), and joins its room
+ * `bridge:<id>` then, dropping any other socket it held: one socket per bridge, so a command never waits on a
+ * connection the bridge already left.
  */
-@Public(true)
 @WebSocketGateway({
-    transports: ["websocket", "polling"],
-    cors: {
-        origin: "*",
-        methods: ["GET", "POST"],
-        transports: ["websocket", "polling"],
-    },
-    namespace: "/bridges",
-    allowUpgrades: true,
-    allowEIO3: true
+    namespace: '/bridges',
+    transports: ['websocket', 'polling'],
+    cors: {origin: environment.PORTAL_ORIGIN, credentials: true},
 })
 export class BridgesSocket implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
     private readonly logger = new Logger(BridgesSocket.name);
 
     @WebSocketServer()
-    server!: Namespace
+    server!: Namespace;
 
     constructor(
-        @InjectCache(CacheDB.HEALTH) private healthCM: CacheManager,
-        @InjectCache(CacheDB.AUTH) private authCM: CacheManager,
+        private readonly redis: RedisService,
         private readonly userSocket: UsersSocket,
         private readonly commands: BridgeCommands,
     ) {
@@ -61,11 +45,10 @@ export class BridgesSocket implements OnGatewayInit, OnGatewayConnection, OnGate
         this.commands.attach(server);
 
         server.use((socket, next) => {
-            authenticateDevice(socket.handshake?.headers as Record<string, unknown>, this.authCM)
+            authenticateDevice(socket.handshake?.headers as Record<string, unknown>, this.redis)
                 .then(device => {
-                    if (device.type !== 'bridge') return next(new Error('unauthorized'));
                     socket.data ??= {};
-                    socket.data.device = {...device, checked_at: Date.now()} satisfies TAuthenticatedDevice;
+                    socket.data.device = device;
                     next();
                 })
                 .catch(e => {
@@ -82,10 +65,11 @@ export class BridgesSocket implements OnGatewayInit, OnGatewayConnection, OnGate
         if (device?.type !== 'bridge') return;
 
         const room = BridgeCommands.room(device.id);
-        await this.server.in(room).except(socket.id).disconnectSockets(true);
+        this.server.in(room).except(socket.id).disconnectSockets(true);
         socket.join(room);
         await this.contact(socket, device);
-        await this.announce(device);
+        this.announce(device);
+        this.logger.log(`bridge ${device.id} connected (socket ${socket.id})`);
     }
 
     async handleDisconnect(socket: Socket) {
@@ -93,56 +77,38 @@ export class BridgesSocket implements OnGatewayInit, OnGatewayConnection, OnGate
         if (device?.type !== 'bridge') return;
 
         const key = `bridges:socket:${device.id}`;
-        const contact = await this.healthCM.get<TBridgeSocket>(key);
+        const contact = await this.redis.get<TBridgeSocket>(key);
         if (contact?.socket !== socket.id) return;
 
-        await this.healthCM.set(key, {...contact, socket: null}, {ttl: SOCKET_TTL});
-        await this.announce(device);
+        await this.redis.set(key, {...contact, socket: null}, SOCKET_TTL);
+        this.announce(device);
+        this.logger.log(`bridge ${device.id} disconnected`);
     }
 
     /** The bridge says it is there on connecting and every 30 seconds. */
-    @UseGuards(DeviceGuard)
-    @SubscribeMessage("health")
-    private async health(
-        @ConnectedSocket() socket: Socket,
-        @SocketAuthenticatedDevice() device: TAuthenticatedDevice
-    ) {
-        this.assertBridge(device);
+    @SubscribeMessage('health')
+    async health(@ConnectedSocket() socket: Socket) {
+        const device = socket.data?.device as TAuthenticatedDevice | undefined;
+        if (device?.type !== 'bridge') return;
 
-        // A socket from before the checks at connecting (another pod, mid-deploy) joins its room here.
         const room = BridgeCommands.room(device.id);
-        const joining = !socket.rooms.has(room);
-        if (joining) {
-            await this.server.in(room).except(socket.id).disconnectSockets(true);
+        if (!socket.rooms.has(room)) {
+            this.server.in(room).except(socket.id).disconnectSockets(true);
             socket.join(room);
         }
-
         await this.contact(socket, device);
-        if (joining) await this.announce(device);
-    }
-
-    private assertBridge(device: TAuthenticatedDevice) {
-        if (device.type !== 'bridge') {
-            throw new Exception("invalid device for this socket", HttpStatus.UNAUTHORIZED, ErrorCodes.GENERAL.NOT_HANDLED);
-        }
     }
 
     /** Keeps which socket the bridge holds and when it was last heard. */
     private async contact(socket: Socket, device: TAuthenticatedDevice) {
-        await this.healthCM.set(`bridges:socket:${device.id}`, {
+        await this.redis.set(`bridges:socket:${device.id}`, {
             id: device.id,
             socket: socket.id,
-            organization_id: device.organization_id,
-            last_contact_time: formatToIso(DateTime.now()),
-        } satisfies TBridgeSocket, {ttl: SOCKET_TTL});
+            last_contact_time: new Date().toISOString(),
+        } satisfies TBridgeSocket, SOCKET_TTL);
     }
 
-    private async announce(device: TAuthenticatedDevice) {
-        await this.userSocket.notifyReload({
-            table: 'bridge.bridge',
-            event: 'updated',
-            target: 'organization',
-            ids: [device.id],
-        }, device.organization_id).catch(e => this.logger.error(`could not announce bridge ${device.id}`, (e as Error)?.stack));
+    private announce(device: TAuthenticatedDevice) {
+        this.userSocket.notifyReload({table: 'bridge.bridge', event: 'updated', ids: [device.id]});
     }
 }

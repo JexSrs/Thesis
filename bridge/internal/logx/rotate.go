@@ -66,6 +66,18 @@ func (r *rotatingFile) openLocked() error {
 	return nil
 }
 
+// Close closes the active file; a later Write opens it again.
+func (r *rotatingFile) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.f == nil {
+		return nil
+	}
+	err := r.f.Close()
+	r.f = nil
+	return err
+}
+
 func (r *rotatingFile) backup(i int) string {
 	return r.path + "." + strconv.Itoa(i)
 }

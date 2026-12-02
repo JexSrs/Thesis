@@ -5,9 +5,8 @@ resources:
   - deployment.yaml
   - service.yaml
   - ingressroute.yaml
-# api-secrets comes from secret.example.yaml; migrate-job.yaml is applied
-# on its own before each rollout (see deploy/README.md).
+# api-secrets is created separately from secret.example.yaml.
 images:
   - name: curify-api
     newName: registry.example.com/curify/api
-    newTag: "1.0.0"
+    newTag: "0.1.0"

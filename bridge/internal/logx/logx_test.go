@@ -18,6 +18,7 @@ func TestFileLogIsPlain(t *testing.T) {
 	if err := EnableFileLogging(path); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(stopFileLogging) // runs before TempDir's cleanup removes the file
 	Warn("watch", "2 entries can't be read")
 	b, err := os.ReadFile(path)
 	if err != nil {

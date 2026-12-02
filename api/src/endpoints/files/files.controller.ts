@@ -1,157 +1,53 @@
-import {Body, Controller, Delete, Get, Param, Patch, Query} from '@nestjs/common';
-import {TraceReqBody} from "../../services/audit/decorators/decorators.js";
-import {RequestTrace} from "../../services/audit/other/request-trace.service.js";
-import {AuthzService} from "../../services/authz/authz.service.js";
-import {NotifySocket} from "../../services/sockets/decorators/notify-socket.decorator.js";
-import {DeleteRequest, GetRequest, PaginationRequest, UpdateRequest} from "../../shared/decorators/method.decorator.js";
-import {Permissions} from "../../shared/enums/permissions.enum.js";
-import {ParseArrayPipe} from "../../shared/pipes/ParseArray.pipe.js";
-import {AuditLog} from "../audit-logs/decorators/audit.decorator.js";
-import {AuthenticatedUser} from '../auth/decorators/AuthenticatedUser.decorator.js';
-import {Perk} from "../auth/decorators/perk.decorator.js";
-import {ReqPerms} from "../auth/decorators/permissions.decorator.js";
-import {TAuthenticatedUser} from '../auth/types/AuthenticatedUser.type.js';
-import {SearchFilesDto} from './dto/search-files.dto.js';
-import {UpdateFileDto} from "./dto/update-file.dto.js";
-import {UpdateFolderDto} from "./dto/update-folder.dto.js";
-import {DeleteFolderDto} from "./dto/delete-folder.dto.js";
-import {FilesService} from './files.service.js';
-import {withUserIds} from "../../shared/utils/database.js";
+import {Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Query} from '@nestjs/common';
+import {ApiBearerAuth, ApiOperation, ApiTags} from '@nestjs/swagger';
+import {DeleteFolderDto} from './dto/delete-folder.dto';
+import {SearchFilesDto} from './dto/search-files.dto';
+import {UpdateFileDto} from './dto/update-file.dto';
+import {UpdateFolderDto} from './dto/update-folder.dto';
+import {FilesService} from './files.service';
 
+@ApiTags('files')
+@ApiBearerAuth('admin')
 @Controller('files')
-@Perk('files')
-@AuditLog()
 export class FilesController {
     constructor(
         private readonly filesService: FilesService,
-        private readonly authzService: AuthzService,
-        private trace: RequestTrace,
     ) {
     }
 
     @Get()
-    @ReqPerms(Permissions.FILES_GET)
-    @PaginationRequest('file.file')
-    async paginate(
-        @Query() params: SearchFilesDto,
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        if (params.resource_id) {
-            await this.authzService.hasAccess(user, params.resource_type!, params.resource_id, 'READ');
-            this.trace.resource(params.resource_type!, params.resource_id);
-        }
-
-        if (params.bridge_id) {
-            await this.authzService.hasBridgeAccess(user, params.bridge_id, 'READ');
-            this.trace.resource('bridge.bridge', params.bridge_id);
-        }
-
-        return this.filesService.paginate(params, user);
+    @ApiOperation({summary: 'Browses a folder (path), or searches file names (search); each file with signed links to it on its bridge.'})
+    async paginate(@Query() params: SearchFilesDto) {
+        return this.filesService.paginate(params);
     }
-
-    // … (statistics, storage buckets, moves between storages, linked records and downloads of uploaded files omitted)
-
-    @Get('/:id')
-    @ReqPerms(Permissions.FILES_GET)
-    @GetRequest('file.file')
-    async get(
-        @Param('id', new ParseArrayPipe()) ids: string[],
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        return this.filesService.get(ids, user);
-    }
-
-    // … (`POST /files/sign` and `POST /files/upload` omitted. Before anything is stored, both call
-    // `filesService.assertOutsideBridges(path, user)`: nothing is uploaded into a bridge's folder (`file.bridge-folder`).)
 
     @Patch('/folders')
-    @ReqPerms(Permissions.FILES_UPDATE)
-    @TraceReqBody()
-    @UpdateRequest('file.file', true)
-    @NotifySocket({
-        table: 'file.file',
-        event: 'updated',
-        target: 'organization',
-        ids: (request, response) => response.body.updated,
-    }, {
-        table: 'bridge.bridge',
-        event: 'updated',
-        target: 'organization',
-        ids: (request, response) => response.body.bridges?.length ? response.body.bridges : null,
-    })
-    async updateFolder(
-        @Body() body: UpdateFolderDto,
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        const result = await this.filesService.updateFolder(body, user);
-        this.trace.resource('file.file', result.updated);
-        return result;
+    @ApiOperation({summary: 'Renames or moves a folder inside a synced folder; the bridge does it on its computer first.'})
+    async updateFolder(@Body() body: UpdateFolderDto) {
+        return this.filesService.updateFolder(body);
     }
 
     @Delete('/folders')
-    @ReqPerms(Permissions.FILES_DELETE)
-    @DeleteRequest('file.file')
-    @NotifySocket({
-        table: 'file.file',
-        event: 'deleted',
-        target: 'organization',
-        ids: (request, response) => response.body.deleted,
-    }, {
-        table: 'file.file',
-        event: 'updated',
-        target: 'organization',
-        ids: (request, response) => response.body.updated,
-    })
-    async deleteFolder(
-        @Query() params: DeleteFolderDto,
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        if (!params.delete_files) {
-            await this.authzService.hasPermissions(user, Permissions.FILES_UPDATE.id);
-        }
-
-        const result = await this.filesService.deleteFolder(params, user);
-        this.trace.resource('file.file', [...result.deleted, ...result.updated]);
-        return result;
+    @ApiOperation({summary: 'Deletes a folder inside a synced folder with its files, or moves its files to destination.'})
+    async deleteFolder(@Query() params: DeleteFolderDto) {
+        return this.filesService.deleteFolder(params);
     }
 
-    @Patch(':id')
-    @ReqPerms(Permissions.FILES_UPDATE)
-    @TraceReqBody()
-    @UpdateRequest('file.file')
-    @NotifySocket({
-        table: 'file.file',
-        event: 'updated',
-        target: 'organization',
-        ids: (request) => request.params.id,
-    })
-    async update(
-        @Param('id') id: string,
-        @Body() body: UpdateFileDto,
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        const links = [...(body.add_resources ?? []), ...(body.remove_resources ?? [])];
-        for (const r of links) {
-            await this.authzService.hasAccess(user, r.resource_type, r.resource_id, 'UPDATE');
-            this.trace.resource(r.resource_type, r.resource_id);
-        }
+    @Get('/:id')
+    @ApiOperation({summary: 'A file, with links to it on its bridge signed for an hour (url, and download_url).'})
+    async get(@Param('id', ParseUUIDPipe) id: string) {
+        return this.filesService.get(id);
+    }
 
-        return withUserIds(await this.filesService.update(id, body, user));
+    @Patch('/:id')
+    @ApiOperation({summary: 'Renames a file or moves it within its synced folder; the bridge does it on its computer first.'})
+    async update(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateFileDto) {
+        return this.filesService.update(id, body);
     }
 
     @Delete('/:id')
-    @ReqPerms(Permissions.FILES_DELETE)
-    @DeleteRequest('file.file')
-    @NotifySocket({
-        table: 'file.file',
-        event: 'deleted',
-        target: 'organization',
-        ids: (request, response) => response.body.deleted,
-    })
-    async delete(
-        @Param('id', new ParseArrayPipe()) ids: string[],
-        @AuthenticatedUser() user: TAuthenticatedUser,
-    ) {
-        return this.filesService.delete(ids, user);
+    @ApiOperation({summary: 'Deletes a file on its bridge\'s computer; the row goes once the bridge confirms.'})
+    async delete(@Param('id', ParseUUIDPipe) id: string) {
+        return this.filesService.delete(id);
     }
 }

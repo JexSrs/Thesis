@@ -1,0 +1,50 @@
+{
+  "name": "curify-bridge-api",
+  "version": "1.0.0",
+  "description": "A simplified, runnable version of the bridge and files part of the Curify API.",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "nest build",
+    "start": "node dist/main.js",
+    "start:dev": "nest start --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "e2e": "bash test/e2e.sh",
+    "migrations:generate": "drizzle-kit generate",
+    "migrations:migrate": "drizzle-kit migrate"
+  },
+  "dependencies": {
+    "@nestjs/common": "11.2.12",
+    "@nestjs/core": "11.2.12",
+    "@nestjs/platform-express": "11.2.12",
+    "@nestjs/platform-socket.io": "11.2.12",
+    "@nestjs/schedule": "12.0.4",
+    "@nestjs/swagger": "11.4.8",
+    "@nestjs/throttler": "6.8.0",
+    "@nestjs/websockets": "11.2.12",
+    "acme-client": "5.4.0",
+    "drizzle-orm": "0.45.4",
+    "ioredis": "5.11.1",
+    "nestjs-zod": "5.6.0",
+    "pg": "8.23.1",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "socket.io": "4.8.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "11.0.24",
+    "@types/express": "5.0.6",
+    "@types/node": "22.20.7",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "socket.io-client": "4.8.4",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}

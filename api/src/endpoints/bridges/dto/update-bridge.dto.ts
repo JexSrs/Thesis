@@ -1,12 +1,8 @@
-import {createZodDto} from "nestjs-zod";
-import {z} from "zod";
-import {ZUpdate} from "../../../shared/dto/update.dto.js";
-import {TransformPath} from "../../../shared/transformers/TransformPath.js";
+import {createZodDto} from 'nestjs-zod';
+import {z} from 'zod';
 
-export const ZUpdateBridge = ZUpdate.extend({
-    name: z.string().min(3).max(255).optional(),
-    description: z.string().min(1).max(1020).optional(),
-    folder: z.preprocess(TransformPath, z.string().max(1020).refine(it => it !== '/' && !it.includes('//'))).optional(),
+export const ZUpdateBridge = z.object({
+    name: z.string().trim().min(3).max(255).describe('Its new name; its folder in Files follows it.'),
 });
 
 export class UpdateBridgeDto extends createZodDto(ZUpdateBridge) {}

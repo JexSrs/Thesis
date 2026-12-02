@@ -5,13 +5,12 @@ metadata:
   labels:
     app: api
 spec:
-  # Two replicas: Socket.IO rooms (bridge:<id>) are shared through the Redis
-  # adapter, so a command reaches the bridge whichever pod its socket landed on.
-  replicas: 2
+  # One replica: this API keeps the bridges' Socket.IO connections in its own
+  # process (no Redis adapter), so a command must be sent by the pod that holds
+  # the bridge's socket. Recreate avoids two pods during a rollout.
+  replicas: 1
   strategy:
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    type: Recreate
   selector:
     matchLabels:
       app: api
@@ -20,8 +19,12 @@ spec:
       labels:
         app: api
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000   # the "node" user of the image
       containers:
         - name: api
+          # Built from ../../api (see deploy/README.md); kustomization.yaml sets the real name.
           image: curify-api
           ports:
             - name: http
@@ -29,32 +32,18 @@ spec:
           env:
             - name: PORT
               value: "8080"
-            - name: TZ
-              value: Europe/Athens
           envFrom:
             - secretRef:
                 name: api-secrets
           readinessProbe:
             httpGet: { path: /healthz, port: http }
-            initialDelaySeconds: 10
+            initialDelaySeconds: 5
             periodSeconds: 5
-            failureThreshold: 6
           livenessProbe:
             httpGet: { path: /healthz, port: http }
-            initialDelaySeconds: 60
+            initialDelaySeconds: 30
             periodSeconds: 10
-            timeoutSeconds: 30
-            failureThreshold: 10
+            timeoutSeconds: 5
           resources:
-            requests: { cpu: 200m, memory: 512Mi }
-            limits: { memory: 1536Mi }
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: api
-spec:
-  minAvailable: 1
-  selector:
-    matchLabels:
-      app: api
+            requests: { cpu: 100m, memory: 192Mi }
+            limits: { memory: 512Mi }

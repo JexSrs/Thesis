@@ -1,14 +1,14 @@
 import {HttpStatus, Injectable, Logger} from '@nestjs/common';
 import * as acme from 'acme-client';
+import {eq} from 'drizzle-orm';
 import {X509Certificate} from 'node:crypto';
 import {Resolver} from 'node:dns/promises';
-import {OpendnsService} from './opendns.service.js';
-import {environment} from '../../environment.js';
-import {Exception} from '../../shared/exceptions/exception.js';
-import {ErrorCodes} from '../../shared/enums/ErrorCodes.enum.js';
-import {drizzledb} from '../../database/index.js';
-import {ACMEAccount} from '../../database/schemas/index.js';
-import {eq} from 'drizzle-orm';
+import {drizzledb} from '../../database';
+import {ACMEAccount} from '../../database/schemas';
+import {environment} from '../../environment';
+import {ErrorCodes} from '../../shared/enums/ErrorCodes.enum';
+import {Exception} from '../../shared/exceptions/exception';
+import {OpendnsService} from './opendns.service';
 
 /** Where an issuance is, for a time limit to say what it was waiting on. */
 export type TAcmeStep = 'delegation' | 'account' | 'order' | 'challenge' | 'dns' | 'validation';
@@ -20,6 +20,7 @@ export type WildcardCertResult = {
     notAfter: Date;
 };
 
+/** Let's Encrypt wildcard certificates `*.<subdomain>.<zone>` through DNS-01, the challenge published by opendns. */
 @Injectable()
 export class AcmeService {
     private readonly logger = new Logger(AcmeService.name);
@@ -27,11 +28,7 @@ export class AcmeService {
     constructor(private readonly opendns: OpendnsService) {}
 
     async issueWildcardCert(subdomain: string, tlsDomain: string, onStep: (step: TAcmeStep) => void = () => undefined): Promise<WildcardCertResult> {
-        if (!environment.BRIDGE_TLS_ENABLED) {
-            throw new Exception('secure addresses for bridges are not available', HttpStatus.SERVICE_UNAVAILABLE, ErrorCodes.BRIDGE.ACME_NOT_CONFIGURED);
-        }
-
-        if (!environment.OPENDNS_ADMIN_URL) {
+        if (!environment.BRIDGE_TLS_ENABLED || !environment.OPENDNS_ADMIN_URL) {
             throw new Exception('secure addresses for bridges are not available', HttpStatus.SERVICE_UNAVAILABLE, ErrorCodes.BRIDGE.ACME_NOT_CONFIGURED);
         }
 
@@ -54,11 +51,8 @@ export class AcmeService {
             contact: [`mailto:${environment.ACME_CONTACT_EMAIL}`],
         });
 
-        // Wildcard-only SAN: the bridge is only ever reached via
-        // <ip-with-dashes>.<sub>.<zone>, never via the apex. Adding the apex
-        // would require a second TXT at the same _acme-challenge name with a
-        // different value, and the opendns admin server's TXT-merge behavior
-        // isn't relied upon here.
+        // Wildcard-only SAN: the bridge is only ever reached via <ip-with-dashes>.<sub>.<zone>, never via the apex.
+        // Adding the apex would need a second TXT at the same _acme-challenge name with a different value.
         onStep('order');
         const [certKey, csr] = await acme.crypto.createCsr({
             commonName: fqdnWild,
@@ -101,21 +95,12 @@ export class AcmeService {
         if (existing) return existing.account_key_pem;
 
         const keyPem = (await acme.crypto.createPrivateKey()).toString();
-        
-        // Concurrent first-issuance safety: if two pods race the initial create,
-        // upsert with conflict on directoryUrl picks a winner deterministically.
-        const [winning] = await drizzledb.insert(ACMEAccount).values({
-            directory_url: directoryUrl,
-            account_key_pem: keyPem,
-        })
-        .onConflictDoUpdate({
-            target: [ACMEAccount.directory_url],
-            set: {
-                account_key_pem: keyPem,
-            },
-            where: eq(ACMEAccount.directory_url, directoryUrl),
-        })
-        .returning();
+
+        // Two first issuances at once: the insert that loses keeps the winner's key.
+        await drizzledb.insert(ACMEAccount)
+            .values({directory_url: directoryUrl, account_key_pem: keyPem})
+            .onConflictDoNothing({target: [ACMEAccount.directory_url]});
+        const [winning] = await drizzledb.select().from(ACMEAccount).where(eq(ACMEAccount.directory_url, directoryUrl));
 
         return winning.account_key_pem;
     }
@@ -151,12 +136,12 @@ export class AcmeService {
                 const records = (await resolver.resolveTxt(fqdn)).flat();
                 if (records.some(r => r === expected)) return;
             } catch {
-                // NXDOMAIN until propagated — keep polling
+                // NXDOMAIN until propagated: keep polling
             }
-            
+
             await new Promise(r => setTimeout(r, 3000));
         }
-        
-        this.logger.warn(`DNS-01 propagation timeout for ${fqdn} — letting LE retry`);
+
+        this.logger.warn(`DNS-01 propagation timeout for ${fqdn}, letting Let's Encrypt retry`);
     }
 }

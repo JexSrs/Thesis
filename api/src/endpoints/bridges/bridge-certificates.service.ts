@@ -1,16 +1,12 @@
 import {Injectable, Logger} from '@nestjs/common';
-import {and, eq, inArray, isNull, lt, or, sql} from 'drizzle-orm';
-import {DateTime} from 'luxon';
-import {drizzledb} from '../../database/index.js';
-import {Bridge} from '../../database/schemas/index.js';
-import {environment} from '../../environment.js';
-import {AcmeService, TAcmeStep, WildcardCertResult} from '../../services/acme/acme.service.js';
-import {CacheManager} from '../../services/cache/cache-manager.js';
-import {InjectCache} from '../../services/cache/other/cache-inject.js';
-import {CacheDB} from '../../services/cache/other/CacheDB.js';
-import {organizationActive} from '../../shared/utils/active-accounts.js';
-import {UsersSocket} from '../users/sockets/users.socket.js';
-import {HeartbeatDto} from './dto/heartbeat.dto.js';
+import {eq, inArray, isNull, lt, or, sql} from 'drizzle-orm';
+import {drizzledb} from '../../database';
+import {Bridge} from '../../database/schemas';
+import {environment} from '../../environment';
+import {AcmeService, TAcmeStep, WildcardCertResult} from '../../services/acme/acme.service';
+import {RedisService} from '../../services/redis/redis.service';
+import {UsersSocket} from '../users/sockets/users.socket';
+import {THeartbeat} from './dto/heartbeat.dto';
 
 export const CertificateStatus = ['off', 'waiting', 'issuing', 'issued', 'failed'] as const;
 export type TCertificateStatus = typeof CertificateStatus[number];
@@ -53,17 +49,17 @@ const failedKey = (id: string) => `bridges:acme:failed:${id}`;
 
 const rowFields = {
     id: Bridge.id,
-    organization_id: Bridge.organization_id,
     subdomain: Bridge.subdomain,
     tls_domain: Bridge.tls_domain,
     tls_fingerprint: Bridge.tls_fingerprint,
     tls_not_after: Bridge.tls_not_after,
 };
-type TCertificateRow = {id: string; organization_id: string; subdomain: string | null; tls_domain: string | null; tls_fingerprint: string | null; tls_not_after: Date | null};
+type TCertificateRow = {id: string; subdomain: string | null; tls_domain: string | null; tls_fingerprint: string | null; tls_not_after: Date | null};
 
 /**
- * Bridges' certificates, issued in the background: on claiming, on Try again and by the hourly cron, never
- * twice at once (a lock in the cache). Each issuance ends announced to the organization, done or failed.
+ * Bridges' certificates, issued in the background: on claiming, on a retry and by the hourly cron, never twice at
+ * once for a bridge (a lock in Redis). Each issuance ends announced on `/users`, done or failed. Off unless
+ * `BRIDGE_TLS_ENABLED` is true and opendns's admin API is set: bridges then serve plain HTTP on the LAN.
  */
 @Injectable()
 export class BridgeCertificates {
@@ -71,7 +67,7 @@ export class BridgeCertificates {
 
     constructor(
         private readonly acmeService: AcmeService,
-        @InjectCache(CacheDB.HEALTH) private healthCM: CacheManager,
+        private readonly redis: RedisService,
         private readonly userSocket: UsersSocket,
     ) {
     }
@@ -82,7 +78,7 @@ export class BridgeCertificates {
 
     /** None yet, or one that runs out within `BRIDGE_TLS_RENEW_DAYS`. */
     static due(row: Pick<TCertificateRow, 'tls_fingerprint' | 'tls_not_after'>) {
-        return !row.tls_fingerprint || !row.tls_not_after || row.tls_not_after < DateTime.now().plus({days: environment.BRIDGE_TLS_RENEW_DAYS}).toJSDate();
+        return !row.tls_fingerprint || !row.tls_not_after || row.tls_not_after.getTime() < Date.now() + environment.BRIDGE_TLS_RENEW_DAYS * 24 * 3600 * 1000;
     }
 
     /** Starts issuing in the background when the bridge needs it, a failure's wait set aside; answers at once. */
@@ -91,23 +87,23 @@ export class BridgeCertificates {
         const [row] = await drizzledb.select(rowFields).from(Bridge).where(eq(Bridge.id, bridgeId));
         if (!row || !BridgeCertificates.due(row)) return;
 
-        await this.healthCM.del(failedKey(row.id));
+        await this.redis.del(failedKey(row.id));
         if (!await this.lock(row.id)) return;
         void this.issue(row);
     }
 
     /** Issues, one at a time, for every bridge that needs it and isn't waiting out a failure. */
     async issueDue() {
-        const due = DateTime.now().plus({days: environment.BRIDGE_TLS_RENEW_DAYS}).toJSDate();
+        const due = new Date(Date.now() + environment.BRIDGE_TLS_RENEW_DAYS * 24 * 3600 * 1000);
         const rows = await drizzledb
             .select(rowFields)
             .from(Bridge)
-            .where(and(or(isNull(Bridge.subdomain), isNull(Bridge.tls_not_after), lt(Bridge.tls_not_after, due)), organizationActive(Bridge.organization_id)));
+            .where(or(isNull(Bridge.tls_fingerprint), isNull(Bridge.tls_not_after), lt(Bridge.tls_not_after, due)));
 
         let issued = 0;
         let failed = 0;
         for (const row of rows) {
-            if (await this.healthCM.get(failedKey(row.id))) continue;
+            if (await this.redis.get(failedKey(row.id))) continue;
             if (!await this.lock(row.id)) continue;
             if (await this.issue(row)) issued++;
             else failed++;
@@ -116,12 +112,12 @@ export class BridgeCertificates {
     }
 
     /** Where each bridge's certificate is at, by id. */
-    async describe(ids: string[], pings: HeartbeatDto[]): Promise<Record<string, TBridgeCertificate>> {
+    async describe(ids: string[], pings: THeartbeat[]): Promise<Record<string, TBridgeCertificate>> {
         if (!ids.length) return {};
         const [rows, issuing, failures] = await Promise.all([
             drizzledb.select(rowFields).from(Bridge).where(inArray(Bridge.id, ids)),
-            this.healthCM.mGet<TIssuing>(ids.map(issuingKey)),
-            this.healthCM.mGet<TFailure>(ids.map(failedKey)),
+            this.redis.mget<TIssuing>(ids.map(issuingKey)),
+            this.redis.mget<TFailure>(ids.map(failedKey)),
         ]);
 
         const result: Record<string, TBridgeCertificate> = {};
@@ -142,7 +138,7 @@ export class BridgeCertificates {
     }
 
     private lock(bridgeId: string) {
-        return this.healthCM.setIfAbsent<TIssuing>(issuingKey(bridgeId), {id: bridgeId, since: new Date().toISOString()}, {ttl: ISSUING_FOR});
+        return this.redis.setIfAbsent(issuingKey(bridgeId), {id: bridgeId, since: new Date().toISOString()} satisfies TIssuing, ISSUING_FOR);
     }
 
     /** The caller holds the lock; it is let go here. Answers whether a certificate was issued. */
@@ -168,18 +164,18 @@ export class BridgeCertificates {
                     .catch(() => undefined);
             }
             this.logger.error(`certificate issuance failed for bridge ${row.id}`, (e as Error)?.stack);
-            const now = DateTime.now();
-            await this.healthCM.set<TFailure>(failedKey(row.id), {
+            const now = Date.now();
+            await this.redis.set(failedKey(row.id), {
                 id: row.id,
                 error: String((e as Error)?.message ?? e).split('\n')[0].slice(0, 300),
-                at: now.toISO()!,
-                retry_at: now.plus({seconds: RETRY_AFTER}).toISO()!,
-            }, {ttl: RETRY_AFTER});
+                at: new Date(now).toISOString(),
+                retry_at: new Date(now + RETRY_AFTER * 1000).toISOString(),
+            } satisfies TFailure, RETRY_AFTER);
             return false;
         } finally {
             clearTimeout(timer);
-            await this.healthCM.del(issuingKey(row.id));
-            await this.announce(row);
+            await this.redis.del(issuingKey(row.id));
+            this.announce(row);
         }
     }
 
@@ -195,17 +191,12 @@ export class BridgeCertificates {
                 updated_at: sql`${Bridge.updated_at}`,
             })
             .where(eq(Bridge.id, bridgeId));
-        await this.healthCM.del(failedKey(bridgeId));
+        await this.redis.del(failedKey(bridgeId));
         this.logger.log(`certificate issued for bridge ${bridgeId}`);
     }
 
-    /** Its end, done or failed, to the organization: an open panel reads the bridge again. */
+    /** Its end, done or failed: an open panel reads the bridge again. */
     private announce(row: TCertificateRow) {
-        return this.userSocket.notifyReload({
-            table: 'bridge.bridge',
-            event: 'updated',
-            target: 'organization',
-            ids: [row.id],
-        }, row.organization_id).catch(e => this.logger.error(`could not announce bridge ${row.id}`, (e as Error)?.stack));
+        this.userSocket.notifyReload({table: 'bridge.bridge', event: 'updated', ids: [row.id]});
     }
 }

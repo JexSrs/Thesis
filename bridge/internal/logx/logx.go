@@ -40,6 +40,7 @@ var (
 	colorOn             = detectColor()
 	debugOn             = os.Getenv("BRIDGE_DEBUG") != ""
 	compWidth           = 11
+	logFile   *rotatingFile
 )
 
 func detectColor() bool {
@@ -121,11 +122,25 @@ func EnableFileLogging(path string) error {
 	// Wrap each writer so a failing one (a Windows service has no console, so
 	// os.Stdout errors) can't stop MultiWriter from reaching the other.
 	out = io.MultiWriter(bestEffortWriter{os.Stdout}, bestEffortWriter{rf})
+	logFile = rf
 	// The file is read as plain lines (the dashboard, `bridge logs`). A service
 	// has no terminal, though its stdout (/dev/null) passes for one.
 	colorOn = false
 	mu.Unlock()
 	return nil
+}
+
+// stopFileLogging sends output back to stdout only and closes the log file.
+// Windows cannot delete a file that is still open, so tests call it before
+// their temporary directory is removed.
+func stopFileLogging() {
+	mu.Lock()
+	defer mu.Unlock()
+	out = os.Stdout
+	if logFile != nil {
+		_ = logFile.Close()
+		logFile = nil
+	}
 }
 
 // Info logs an informational event.

@@ -1,0 +1,57 @@
+# Local stack: PostgreSQL, Redis and the API. Settings come from .env (see .env.example).
+name: curify-bridge-api
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: curify
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-curify}
+      POSTGRES_DB: curify
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U curify -d curify"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgres://curify:${POSTGRES_PASSWORD:-curify}@postgres:5432/curify
+      REDIS_URL: redis://redis:6379
+      MIGRATE_ON_START: "true"
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env (see .env.example)}
+      PORTAL_ORIGIN: ${PORTAL_ORIGIN:-http://localhost:5173}
+      BRIDGE_PAIRING_TIMEOUT: ${BRIDGE_PAIRING_TIMEOUT:-900000}
+      BRIDGE_TLS_ENABLED: ${BRIDGE_TLS_ENABLED:-false}
+      BRIDGE_TLS_DOMAIN: ${BRIDGE_TLS_DOMAIN:-lan.curifyapp.com}
+      BRIDGE_TLS_RENEW_DAYS: ${BRIDGE_TLS_RENEW_DAYS:-30}
+      ACME_DIRECTORY_URL: ${ACME_DIRECTORY_URL:-https://acme-v02.api.letsencrypt.org/directory}
+      ACME_CONTACT_EMAIL: ${ACME_CONTACT_EMAIL:-admin@curifyapp.com}
+      OPENDNS_ADMIN_URL: ${OPENDNS_ADMIN_URL:-}
+      OPENDNS_ADMIN_TOKEN: ${OPENDNS_ADMIN_TOKEN:-}
+    ports:
+      - "${API_PORT:-8080}:8080"
+
+volumes:
+  postgres:

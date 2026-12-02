@@ -1,10 +1,6 @@
 import {InferInsertModel, InferSelectModel, sql} from 'drizzle-orm';
-import {index, integer, json, jsonb, text, timestamp, uuid, varchar} from 'drizzle-orm/pg-core';
-import {createInsertSchema, createSelectSchema, createUpdateSchema} from "drizzle-zod";
-import {MetadataDto, PermissionDto, UIDto} from "../../../shared/dto/create.dto.js";
-import {Profile} from "../user/profile.js";
-import {bridgeSchema} from './_schema.js';
-import {Organization} from "../organization/organization.js";
+import {index, jsonb, text, timestamp, uniqueIndex, uuid, varchar} from 'drizzle-orm/pg-core';
+import {bridgeSchema} from './_schema';
 
 export const BridgeSyncMode = ['full', 'incremental'] as const;
 export type TBridgeSyncMode = typeof BridgeSyncMode[number];
@@ -16,24 +12,26 @@ export type TBridgeSyncSummary = {
 };
 
 export const Bridge = bridgeSchema.table('bridge', {
-    id: uuid('id').notNull().primaryKey().default(sql`uuidv7()`),
-    organization_id: uuid('organization_id').notNull().references(() => Organization.id, {onDelete: 'cascade', onUpdate: 'cascade'}),
+    id: uuid('id').notNull().primaryKey().default(sql`gen_random_uuid()`),
 
     name: varchar('name', {length: 255}).notNull(),
-    description: varchar('description', {length: 1020}),
 
     client_id: varchar('client_id', {length: 255}).notNull(),
+    /** bcrypt hash made by pgcrypto: `crypt(secret, gen_salt('bf', 12))`. */
     client_secret: varchar('client_secret', {length: 1020}).notNull(),
-    
+
     tls_domain: varchar('tls_domain', {length: 255}),
     tls_cert_pem: text('tls_cert_pem'),
     tls_key_pem: text('tls_key_pem'),
     tls_fingerprint: varchar('tls_fingerprint', {length: 128}),
     tls_not_after: timestamp('tls_not_after', {mode: 'date', withTimezone: true}),
-    
+
+    /** The bridge's id without dashes: its certificate is `*.<subdomain>.<BRIDGE_TLS_DOMAIN>`. */
     subdomain: varchar('subdomain', {length: 255}),
 
-    folder: varchar('folder', {length: 1020}).notNull().default('/Bridges/'),
+    /** Its folder in Files, a slash at each end (`/Reception PC/`): each folder it syncs is a subfolder of it. */
+    folder: varchar('folder', {length: 1020}).notNull(),
+    /** Signs the links to its files (HMAC-SHA256); the bridge checks them with the same key. */
     signing_key: varchar('signing_key', {length: 255}),
     synced_at: timestamp('synced_at', {mode: 'date', withTimezone: true}),
     sync: jsonb('sync').$type<TBridgeSyncSummary>(),
@@ -41,34 +39,12 @@ export const Bridge = bridgeSchema.table('bridge', {
     /** The version its last heartbeat said. Null until one says it. */
     version: varchar('version', {length: 255}),
 
-    custom_key: jsonb('custom_key').$type<string[]>(),
-
     created_at: timestamp('created_at', {mode: 'date', withTimezone: true}).notNull().defaultNow(),
     updated_at: timestamp('updated_at', {mode: 'date', withTimezone: true}).notNull().defaultNow().$onUpdate(() => new Date()),
-    created_by_id: uuid('created_by_id').references(() => Profile.id, {onDelete: 'set null', onUpdate: 'cascade'}),
-    updated_by_id: uuid('updated_by_id').references(() => Profile.id, {onDelete: 'set null', onUpdate: 'cascade'}),
-
-    abac: jsonb('abac').notNull().$type<InstanceType<typeof PermissionDto>[]>(),
-    owner_id: uuid('owner_id').references(() => Profile.id, {onDelete: 'set null', onUpdate: 'cascade'}),
-
-    ui: json('ui').notNull().$type<InstanceType<typeof UIDto>>(),
-    metadata: json('metadata').notNull().$type<InstanceType<typeof MetadataDto>>(),
 }, (t) => [
-    index('idx_bridge_organization_created_at').on(t.organization_id, t.created_at, t.id),
-    index('idx_bridge_abac').using('gin', t.abac),
-    index('idx_bridge_created_by').on(t.created_by_id),
-    index('idx_bridge_updated_by').on(t.updated_by_id),
-    index('idx_bridge_owner').on(t.owner_id),
+    uniqueIndex('idx_bridge_client_id').on(t.client_id),
     index('idx_bridge_created_at').on(t.created_at),
-    index('idx_bridge_updated_at').on(t.updated_at),
-    index('idx_bridge_custom_key').using('gin', t.custom_key),
 ]);
 
 export type TBridge = InferSelectModel<typeof Bridge>;
 export type TIBridge = InferInsertModel<typeof Bridge>;
-
-export const ZBridge = {
-    select: createSelectSchema(Bridge),
-    insert: createInsertSchema(Bridge),
-    update: createUpdateSchema(Bridge),
-};

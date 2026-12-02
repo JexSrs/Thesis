@@ -34,7 +34,7 @@ All access decisions (permissions per role, row-level access, plan perks and quo
 |---|---|---|
 | [`bridge/`](bridge/) | The agent, in Go: folder scanning and sync, the LAN file server, commands, pairing, heartbeat, TLS, the service and the setup wizard. With unit tests. | yes |
 | [`opendns/`](opendns/) | The authoritative DNS server for `lan.curifyapp.com`, in Go, with its admin API for ACME challenges. With unit tests and a Dockerfile. | yes |
-| [`api/`](api/) | An excerpt of the Curify API (NestJS, PostgreSQL/Drizzle, Redis, OpenSearch, Socket.IO): the bridges and files modules, certificate issuance, the database schemas and migrations. The rest of the CRM is private. | no, see [`api/README.md`](api/README.md) |
+| [`api/`](api/) | A simplified, runnable version of the bridge and files part of the Curify API (NestJS, PostgreSQL/Drizzle, Redis, Socket.IO): pairing, heartbeat, sync, signed links, commands and certificate issuance. One admin token stands in for the CRM's users and roles; the rest of the CRM is private. With unit and end-to-end tests, a Dockerfile and a docker compose stack. | yes, see [`api/README.md`](api/README.md) |
 | [`deploy/`](deploy/) | Kubernetes manifests for opendns and the API, and the full build and deployment instructions. | |
 
 The web application (the Curify portal, React) is described in the thesis but is not part of this repository.
@@ -47,6 +47,9 @@ cd bridge && go vet ./... && go test -race ./... && make build
 
 # opendns (Go 1.25+)
 cd opendns && go vet ./... && go test -race ./... && make build
+
+# API (Node.js 22)
+cd api && npm ci && npm run build && npm test
 ```
 
 Deployment on Kubernetes, the DNS delegation and the installation of the agent in a clinic are described step by step in [`deploy/README.md`](deploy/README.md).
@@ -54,6 +57,6 @@ Deployment on Kubernetes, the DNS delegation and the installation of the agent i
 ## Technologies
 
 - **Agent:** Go, kardianos/service (launchd, systemd, Windows SCM), cobra, a hand-written Socket.IO v4 client.
-- **API:** Node.js 22, NestJS 11, PostgreSQL with Drizzle ORM and pgcrypto, Redis, OpenSearch, Socket.IO with the Redis adapter, acme-client.
+- **API:** Node.js 22, NestJS 11, PostgreSQL with Drizzle ORM and pgcrypto, Redis, Socket.IO, acme-client. The full Curify API also uses OpenSearch and the Socket.IO Redis adapter.
 - **DNS:** Go with miekg/dns, Redis for the TXT records.
 - **Infrastructure:** Kubernetes (k3s), Traefik, Let's Encrypt.

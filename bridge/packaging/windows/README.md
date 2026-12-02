@@ -13,8 +13,8 @@ Regenerate after editing `versioninfo.json` or `bridge.exe.manifest`:
 ```sh
 go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
 cd cmd/bridge
-goversioninfo -64       -manifest ../../packaging/windows/bridge.exe.manifest -o resource_windows_amd64.syso versioninfo.json
-goversioninfo -arm -64  -manifest ../../packaging/windows/bridge.exe.manifest -o resource_windows_arm64.syso versioninfo.json
+goversioninfo -64 -arm=false -manifest ../../packaging/windows/bridge.exe.manifest -o resource_windows_amd64.syso versioninfo.json
+goversioninfo -64 -arm=true  -manifest ../../packaging/windows/bridge.exe.manifest -o resource_windows_arm64.syso versioninfo.json
 ```
 
 Verify a built `.exe` contains the manifest:

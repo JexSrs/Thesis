@@ -1,8 +1,7 @@
-// Excerpt: the error codes the bridge and files code throws. Each goes out as the `code` of an `Exception`, with its
-// HTTP status.
+// The error codes this API answers with. Each goes out as the `code` of an `Exception`, with its HTTP status.
 export class ErrorCodes {
     static GENERAL = {
-        // … (others omitted)
+        VALIDATION: 'general.validation',
         NOT_HANDLED: 'general.not-handled',
     };
 
@@ -14,8 +13,7 @@ export class ErrorCodes {
         OFFLINE: 'bridge.offline',
         TIMEOUT: 'bridge.timeout',
         COMMAND_FAILED: 'bridge.command-failed',
-        FOLDER_TAKEN: 'bridge.folder-taken',
-    }
+    };
 
     static FILE = {
         NOT_FOUND: 'file.not-found',
@@ -24,7 +22,6 @@ export class ErrorCodes {
         BRIDGE_EXISTS: 'file.bridge-exists',
         BRIDGE_SYNCED_FOLDER: 'file.bridge-synced-folder',
         BRIDGE_OTHER_FOLDER: 'file.bridge-other-folder',
-        // … (the codes for uploads and storage buckets omitted)
 
         FOLDER: {
             INTO_ITSELF: 'file.folder.into-itself',
@@ -34,11 +31,6 @@ export class ErrorCodes {
 
     static AUTH = {
         FAILED: 'auth.failed',
-        INSUFFICIENT_PERMISSIONS: 'auth.insufficient-permissions',
-        INSUFFICIENT_PERK: 'auth.insufficient-perk',
-        INSUFFICIENT_QUOTA: 'auth.insufficient-quota',
-        // … (others omitted)
+        THROTTLED: 'auth.throttled',
     };
-
-    // … (the codes of the other modules of the CRM omitted)
 }
